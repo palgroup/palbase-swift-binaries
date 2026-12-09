@@ -1,9 +1,10 @@
-# A version's zips, pushed by palbase-swift-src's release as the branch upload/<version> over this repository's
-# deploy key, become its release <version>: Palbase iOS's binary targets are served from it,
+# A version's zips, pushed by palbase-swift-src's release as the branch upload/<version> (main and, beside it,
+# uploads/<version>/ and — once per WebRTC build — uploads/webrtc-<key>/) over this repository's deploy key, become
+# the release <version>: Palbase iOS's binary targets are served from it,
 # https://github.com/palgroup/palbase-swift-binaries/releases/download/<version>/<Product>.xcframework.zip, and
-# PalbaseWebRTC — shared by the versions built on one WebRTC — from the release webrtc-<key>, made once. The branch
-# goes once they are up. Versions up to 0.34.4 stay in their folders here, served by GitHub Pages (a site past Pages'
-# 1 GB, whose deploy stopped making it at 0.35.0: no version is added to it).
+# PalbaseWebRTC, shared by the versions built on one WebRTC, from the release webrtc-<key>. The branch goes once they
+# are up, its zips with it: main never holds them. Versions up to 0.34.4 stay in their folders on main, served by
+# GitHub Pages as before (the site is past Pages' 1 GB and its deploy stopped making it at 0.35.0: none is added).
 name: release
 
 on:
@@ -25,6 +26,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+          filter: blob:none
+          sparse-checkout: uploads
       - name: the release <version> (and webrtc-<key> once), then the branch goes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -32,16 +36,18 @@ jobs:
           set -euo pipefail
           VERSION="${GITHUB_REF_NAME#upload/}"
           [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "upload/$VERSION names no version"; exit 1; }
-          if git ls-files | grep -vE "^(${VERSION//./\\.}/[A-Za-z]+|webrtc/[A-Za-z0-9._-]+/PalbaseWebRTC)\.xcframework\.zip$"; then echo "the files above are not the SDK's zips"; exit 1; fi
-          ls "$VERSION"/*.xcframework.zip > /dev/null
+          # The branch is main and one commit adding the version's zips: nothing else.
+          [ "$(git rev-parse HEAD~1)" = "$(git ls-remote origin refs/heads/main | cut -f1)" ] || { echo "upload/$VERSION is not one commit on main"; exit 1; }
+          if git diff --name-status HEAD~1 HEAD | grep -vE "^A	uploads/(${VERSION//./\\.}|webrtc-[A-Za-z0-9._-]+)/[A-Za-z]+\.xcframework\.zip$"; then echo "the changes above are not the SDK's zips"; exit 1; fi
+          ls "uploads/$VERSION"/*.xcframework.zip > /dev/null
           if gh release view "$VERSION" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "$VERSION is released already: a released version is never rewritten"; exit 1; fi
-          for dir in webrtc/*/; do
+          for dir in uploads/webrtc-*/; do
             [ -d "$dir" ] || continue
-            key=$(basename "$dir")
-            if gh release view "webrtc-$key" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "webrtc-$key is released already"; exit 1; fi
-            gh release create "webrtc-$key" --repo "$GITHUB_REPOSITORY" --target main --title "PalbaseWebRTC $key" \
-              --notes "PalbaseWebRTC built on WebRTC $key, shared by the Palbase iOS versions built on it." "${dir}PalbaseWebRTC.xcframework.zip"
+            tag=$(basename "$dir")
+            if gh release view "$tag" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then echo "$tag is released already"; exit 1; fi
+            gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target main --title "PalbaseWebRTC ${tag#webrtc-}" \
+              --notes "PalbaseWebRTC built on WebRTC ${tag#webrtc-}, shared by the Palbase iOS versions built on it." "${dir}PalbaseWebRTC.xcframework.zip"
           done
           gh release create "$VERSION" --repo "$GITHUB_REPOSITORY" --target main --title "Palbase iOS $VERSION" \
-            --notes "The binary targets of palgroup/palbase-swift $VERSION." "$VERSION"/*.xcframework.zip
+            --notes "The binary targets of palgroup/palbase-swift $VERSION." "uploads/$VERSION"/*.xcframework.zip
           gh api -X DELETE "repos/$GITHUB_REPOSITORY/git/refs/heads/upload/$VERSION"
